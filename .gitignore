@@ -1,0 +1,5 @@
+.env
+*.key
+data_private/
+data/
+__pycache__/
