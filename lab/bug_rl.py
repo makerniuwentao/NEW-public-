@@ -103,7 +103,12 @@ def probe_freshness():
             # 2026-12-19 episode#344 坑: 周六热门票停在周五17:37已26.5h>26h误报;
             # 周末/周一盘前、且时间戳本身是周五时, 停更属正常, 放宽到72h
             # (时间戳早于周五仍按原阈值报, 不掩盖真过期)
-            if label in ("行情快照", "热门票") and ts.weekday() == 4 and (t.weekday() >= 5 or (t.weekday() == 0 and t.hour < 9)):
+            # 2026-12-21 episode#523 坑: 豁免只到周一09:00, 但刷新 timer 是
+            # 交易日每小时:05 首轮09:05、开盘09:30, 09:08 本地镜像仍是周五
+            # 属刷新+回拉未完成而非真过期; 豁免延到09:35, 之后仍停周五才报
+            # (首轮刷新真失败最迟09:35暴露, 不等10:05下一轮)。
+            if label in ("行情快照", "热门票") and ts.weekday() == 4 and (
+                    t.weekday() >= 5 or (t.weekday() == 0 and (t.hour < 9 or (t.hour == 9 and t.minute < 35)))):
                 limit = max(limit, 72)
             if age_h > limit: out.append(finding("medium", f"{label} 过期 {age_h:.1f}h (阈值 {limit}h, {raw})"))
             if age_h < -0.1: out.append(finding("high", f"{label} 时间戳在未来 {raw}"))
@@ -625,6 +630,21 @@ def probe_cross_check_1220():
     return out
 
 
+def probe_cross_check_1221():
+    """2026-12-21交叉查新坑: 920路由被9吞/ST先于板块/403吞错换镜像/RR异锚。"""
+    out=[]
+    se=(LAB/"stock_evaluate.py").read_text(encoding="utf-8",errors="ignore")
+    hf=(SITE/"hot_stocks_fetch.py").read_text(encoding="utf-8",errors="ignore")
+    if se.find('startswith(("4", "8", "920"))') > se.find('startswith(("6", "9", "5"))') or 'startswith(("4", "8", "920"))' not in se:
+        out.append(finding("high","920北交所路由顺序回潮, bj分支不可达"))
+    if se.find('688", "689", "300", "301"') > se.find('"ST" in (name'):
+        out.append(finding("medium","limit_pct ST判断先于板块, 创业/科创ST涨跌停算错"))
+    if 'reward_t1=levels["target1"]-entry' in se or 'entry / initial_stop' in se:
+        out.append(finding("medium","盈亏比异锚或stop_dist公式回潮"))
+    if '东财ulist限流/封禁' not in hf or '腾讯接口限流/封禁，停止后续评分' not in hf:
+        out.append(finding("medium","403/429吞错继续请求回潮"))
+    return out
+
 def probe_no_tzzb():
     """2026-12-19 Cin 要求去掉同花顺投资账本: production 不得回潮
     TZZB 凭据/接口/断开告警; 网站手填持仓与同花顺热榜不在此列。"""
@@ -655,6 +675,7 @@ PROBES = {  # name: (fn, critical_always_run, cost_hint)
     "hidden_override": (probe_hidden_override, True),
     "cross_check_1219": (probe_cross_check_1219, False),
     "cross_check_1220": (probe_cross_check_1220, False),
+    "cross_check_1221": (probe_cross_check_1221, False),
     "gate_hardening": (probe_gate_hardening, True),
     "no_tzzb": (probe_no_tzzb, True),
 }
