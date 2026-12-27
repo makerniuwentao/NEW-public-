@@ -227,6 +227,8 @@ def run_sweep(O, C, H, L, PCT, VOL, PRE, n_trials=5000, horizon=5, seed=0):
 
 
 def main():
+    from p0_arch_fixes import assert_not_frozen
+    assert_not_frozen("gpu_sweep")  # P0冻结扫参2026-12-23
     ap = argparse.ArgumentParser()
     ap.add_argument("--trials", type=int, default=5000)
     ap.add_argument("--horizon", type=int, default=5)
