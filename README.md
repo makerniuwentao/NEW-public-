@@ -1,26 +1,26 @@
 # NEW
 
-NEW — 跨市场量化验证系统：A股主线 · 美股一期验证已结项 · 美/A/港联动研究在研｜1,358 条假设全量登记、预注册、回测与影子裁决
+NEW — 跨市场量化验证系统：A股主线 · 美股一期验证已结项 · 美/A/港联动研究在研｜1,362 条假设全量登记、预注册、回测与影子裁决
 
-*NEW — a cross-market quantitative validation system: A-shares as the main line, a completed US-equities Phase 1, and US–A–HK linkage research in progress. 1,358 falsifiable hypotheses registered, pre-registered, backtested and adjudicated under one discipline stack.*
+*NEW — a cross-market quantitative validation system: A-shares as the main line, a completed US-equities Phase 1, and US–A–HK linkage research in progress. 1,362 falsifiable hypotheses registered, pre-registered, backtested and adjudicated under one discipline stack.*
 
 **Honest status:** alert/research only, **no automatic order placement**. No strategy here is proven to have positive expectancy; hypotheses must pass backtest + shadow validation (n>=30, CI lower bound > 0) before any production use. Past backtests do not guarantee future returns. Not investment advice.
 
-## At a glance (as of 2026-12-25)
+## At a glance (as of 2026-12-28)
 
 | | |
 |---|---|
-| Hypotheses in the research queue (all lines) | 1,358 |
-| Adjudicated so far (first-pass archive) | 448 — 207 preliminary pass / 241 killed |
-| Sealed for insufficient evidence | 901 (reopen only via new data + fresh pre-registration) |
+| Hypotheses in the research queue (all lines) | 1,362 |
+| Adjudicated so far (first-pass archive) | 425 — 197 preliminary pass / 228 killed |
+| Sealed for insufficient evidence | 937 (reopen only via new data + fresh pre-registration) |
 | Sealed-pool reopens re-admitted under fresh pre-registration | 29 (intake ledger, 2026-12-25) |
 | After v2 four-gate re-adjudication (net EV > 0, conservative EV > 0, within-family BH, global BH) | 22 pass (21 independent) |
 | **Proven positive-expectancy strategies** | **0** |
-| Forward shadow trades closed | 59 |
+| Forward shadow trades closed | 170 |
 | US equities Phase 1 | 4 pre-registered hypotheses, all adjudicated — see below |
 | Cross-market linkage (NEW-LINK) | 5 pre-registered studies admitted to the queue — see below |
 
-Archive adjudication counts (448 adjudicated / 901 sealed) are as of 2026-12-24; the queue total was read at publication on 2026-12-25 and includes the five LINK studies and the first sealed-pool reopen batch.
+Counts are as of 2026-12-28 (first-pass archive: 425 adjudicated / 937 sealed for insufficient evidence); the queue total was read at publication on 2026-12-28 and includes the five LINK studies and the sealed-pool reopen batches.
 
 The core output of this project is not a signal. It is a **reproducible falsification pipeline**: every idea enters as a pre-registered, falsifiable hypothesis and leaves with a verdict that can be re-run and re-checked.
 
@@ -64,7 +64,7 @@ Cross-market point-in-time rules are written down before any test runs: a US clo
 
 ### System map
 
-One discipline core, four research lines. Status as of 2026-12-25.
+One discipline core, four research lines. Status as of 2026-12-28.
 
 | Code | Scope | Status |
 |---|---|---|
@@ -90,7 +90,7 @@ One discipline core, four research lines. Status as of 2026-12-25.
 ## Papers & external platforms
 
 - Working paper on the validation-factory methodology: SSRN #7853958 (under review).
-- WorldQuant BRAIN: 6 ACTIVE alphas, Score 3,826, Bronze (IS basis, score as of 2026-12-22; not employed by WorldQuant).
+- WorldQuant BRAIN: 8 ACTIVE alphas, Score 5,826, Silver (IS basis, score as of 2026-12-27; not employed by WorldQuant).
 - Numerai: first unstaked submission completed (Round 1424).
 
 ## What's included
