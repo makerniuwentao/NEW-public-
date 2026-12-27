@@ -2,7 +2,7 @@
 """强化学习式 BUG 自查修复循环 (NEW 系统).
 
 不是口号式"RL": 这是一个上下文老虎机 / 表格 Q-learning 巡检器。
-  状态 state   : 系统变更上下文 (site_changed / data_changed / code_changed / idle)
+  状态 state   : 系统变更上下文 (cold_start / idle / changed)
                  由关键文件 mtime 指纹与上轮对比得出。
   动作 action  : 从探针池选一个探针执行 (epsilon-greedy, epsilon 随轮次衰减)。
   奖励 reward  : 发现真 BUG 按严重度 +1/+3/+8; 自动修复且复检通过 +5;
@@ -46,6 +46,11 @@ def load_json(p, default=None):
     try: return json.loads(Path(p).read_text(encoding="utf-8"))
     except Exception: return default
 def finding(sev, msg, fix=None): return {"severity": sev, "msg": msg, "fix": fix}
+def _parse_ts_cst(raw):
+    """时间戳统一转 CST(2026-12-22交叉查: 带Z的UTC直接比hour会误判盘前)。"""
+    ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    if ts.tzinfo is None: ts = ts.replace(tzinfo=CST)
+    return ts.astimezone(CST)
 
 # ---------------- 探针 ----------------
 def _rows(d, *path):
@@ -68,10 +73,11 @@ def probe_market_dupes():
                     if not isinstance(r, dict): continue
                     sig = (r.get("leader_code"), r.get("chg_pct"), r.get("amount_yi") or r.get("main_net_yi"))
                     base = re.sub(r"[ⅠⅡⅢIV]+$", "", str(r.get("name", "")))
-                    if r.get("code") in seen: out.append(finding("high", f"{p.parent.name}/{sec}.{key} 板块代码重复 {r.get('code')} {r.get('name')}", "dedupe_panel"))
+                    if r.get("code") and r.get("code") in seen: out.append(finding("high", f"{p.parent.name}/{sec}.{key} 板块代码重复 {r.get('code')} {r.get('name')}", "dedupe_panel"))
                     if base in alias and alias[base] != r.get("name") and sig == alias.get(base+"|sig"):
                         out.append(finding("medium", f"{sec}.{key} 层级别名重复 {alias[base]} / {r.get('name')} 数值全同", "dedupe_panel"))
-                    seen[r.get("code")] = 1; alias[base] = r.get("name"); alias[base+"|sig"] = sig
+                    if r.get("code"): seen[r.get("code")] = 1
+                    alias[base] = r.get("name"); alias[base+"|sig"] = sig
                 # 数据层同领涨多行源于东财混排父子板块; 展示端必须同表合并
     # (2026-12-18 Cin: 重复的还是重复) —— 渲染后同表领涨股重复=high
     www = SITE/"www"/"index.html"
@@ -87,8 +93,7 @@ def probe_freshness():
     out = []; t = now()
     checks = [(LAB/"reports/panel_market.json", "fetched_at", 26, "行情快照"),
               (SITE/"hot_stocks.json", "fetched_at", 26, "热门票"),
-              (LAB/"reports/distill_progress.json", "updated_at", 5, "蒸馏进度"),
-              (LAB/"reports/capability.json", "updated_at", 30, "能力值")]
+              (LAB/"reports/distill_progress.json", "updated_at", 5, "蒸馏进度")]
     for p, field, max_h, label in checks:
         d = load_json(p)
         if not d: out.append(finding("high", f"{label} {p.name} 缺失/损坏")); continue
@@ -114,9 +119,21 @@ def probe_freshness():
             if age_h < -0.1: out.append(finding("high", f"{label} 时间戳在未来 {raw}"))
         except Exception:
             out.append(finding("medium", f"{label} 时间戳不可解析: {raw!r}"))
+    # 2026-12-22 交叉查: fetched_at 新但分区失败/全空不能算新鲜。
+    # 新浪兜底恒带 errors 标记且已标注来源, 不误报; 部分失败 medium,
+    # 全分区空 high(抓取失败写空快照掩盖数据缺失)。
+    pm = load_json(LAB/"reports/panel_market.json") or {}
+    errs = [e for e in (pm.get("errors") or [])
+            if "sina fallback" not in str(e)]
+    secs = [v for sec in ("heat", "fund_flow")
+            for v in (pm.get(sec) or {}).values() if isinstance(v, list)]
+    if secs and not any(secs):
+        out.append(finding("high", f"行情快照全分区为空 errors={errs[:2]}"))
+    elif errs:
+        out.append(finding("medium", f"行情快照部分分区失败: {errs[:2]}"))
     h = load_json(SITE/"hot_stocks.json") or {}
     try:
-        f = datetime.fromisoformat(str(h.get("fetched_at", "")))
+        f = _parse_ts_cst(h.get("fetched_at", ""))
         if f.hour < 9 and h.get("date") == f.strftime("%Y-%m-%d"):
             out.append(finding("medium", f"热门票日期误标: 盘前 {f:%H:%M} 抓取却标 date={h.get('date')}, 实为上一交易日收盘", "fix_hot_date"))
     except Exception: pass
@@ -157,14 +174,6 @@ def probe_counts():
         if dup: out.append(finding("high", f"假设 ID 重复: {dup}"))
         if prog and prog.get("hypotheses_queued") not in (None, len(ids)):
             out.append(finding("medium", f"进度假设数 {prog.get('hypotheses_queued')} != 队列实际 {len(ids)}"))
-    cap = load_json(LAB/"reports/capability.json") or {}
-    for nm, d in (cap.get("dims") or {}).items():
-        if d.get("gap", 0) < 0 or d.get("target", 0) < d.get("score", 0):
-            out.append(finding("high", f"能力值{nm}目标倒挂 score={d.get('score')} target={d.get('target')} gap={d.get('gap')}"))
-        if d.get("gap") != d.get("target", 0) - d.get("score", 0):
-            out.append(finding("high", f"能力值{nm} gap 与 target-score 不一致"))
-    if cap.get("dims") and cap.get("next_total") != round(sum(d["target"] for d in cap["dims"].values())/6, 1):
-        out.append(finding("medium", "能力值 next_total 与六维目标均值不一致"))
     req = load_json(LAB/"requirements.json") or {}
     for it in req.get("items", []):
         if it.get("status") not in ("done", "partial", "todo"):
@@ -173,7 +182,6 @@ def probe_counts():
 
 COPY_PAIRS = [(LAB/"reports/panel_market.json", SITE/"panel_market.json"),
               (LAB/"reports/distill_progress.json", SITE/"distill_progress.json"),
-              (LAB/"reports/capability.json", SITE/"capability.json"),
               (LAB/"requirements.json", SITE/"requirements.json"),
               (LAB/"stock_evaluate.py", SITE/"stock_evaluate.py")]
 def probe_copy_fork():
@@ -197,7 +205,7 @@ def probe_build_fresh():
 
 def probe_py_compile():
     out = []
-    for p in list(SITE.glob("*.py")) + [LAB/"stock_evaluate.py", LAB/"capability.py",
+    for p in list(SITE.glob("*.py")) + [LAB/"stock_evaluate.py",
                                         LAB/"requirements.py", LAB/"distill/auto_distill.py",
                                         LAB/"distill/distill_progress.py",
                                         LAB/"bug_cross_check.py", LAB/"bug_rl.py",
@@ -218,8 +226,13 @@ def probe_js_syntax():
         import tempfile
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
             tf.write(js); tmp = tf.name
-        r = subprocess.run(["node", "--check", tmp], capture_output=True, timeout=20)
-        os.unlink(tmp)
+        try:
+            r = subprocess.run(["node", "--check", tmp], capture_output=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            out.append(finding("medium", f"JS 语法检查超时 script#{i}")); continue
+        finally:
+            try: os.unlink(tmp)
+            except OSError: pass
         if r.returncode != 0:
             out.append(finding("critical", f"JS 语法错误 script#{i}: {r.stderr.decode(errors='ignore')[:200]}"))
     return out
@@ -317,7 +330,7 @@ def probe_cross_check_guards():
 def probe_json_valid():
     out = []
     for p in list(SITE.glob("*.json")) + [LAB/"reports/distill_progress.json",
-                                           LAB/"reports/capability.json", LAB/"requirements.json"]:
+                                           LAB/"requirements.json"]:
         if load_json(p) is None: out.append(finding("high", f"JSON 损坏/不可解析: {p.relative_to(ROOT)}"))
     return out
 
@@ -419,9 +432,10 @@ def probe_ios_dom_weight():
     size = idx.stat().st_size
     if size > 420_000:
         out.append(finding("high", f"index.html {size}B 过大(>420KB), iOS 内存风险; 明细走 JSON 懒加载"))
-    for name in ("distill_cards_web.json", "hyps_web.json"):
-        if not (WWW / name).exists():
-            out.append(finding("high", f"www/{name} 缺失, 蒸馏懒加载数据未生成"))
+    # 2026-12-23 C6(Cin批准网站瘦身): 蒸馏页 2026-12-22 已前端下线,
+    # distill_cards_web.json/hyps_web.json 经 Cin 点名停产(死管线),
+    # 原「缺失即 high」检查前提已消失, 删除该检查; 上面两条 DOM 体积
+    # 防线(卡片全量渲染/首页体积上限)继续保留防回潮。
     return out
 
 
@@ -452,7 +466,14 @@ def probe_hypo_pending():
         missing = 0
         if qpath.exists():
             import json as _json
-            qids = [_json.loads(l)["id"] for l in qpath.read_text(encoding="utf-8").splitlines() if l.strip()]
+            qids, bad_lines = [], 0
+            for _l in qpath.read_text(encoding="utf-8").splitlines():
+                if not _l.strip(): continue
+                try:
+                    _id = _json.loads(_l)["id"]; qids.append(_id)
+                except Exception: bad_lines += 1
+            if bad_lines:
+                out.append(finding("high", f"假设队列有{bad_lines}行损坏/无id, hypo_pending逐行容错跳过"))
             missing = sum(1 for i in qids if i not in results)
         pending += missing
         if pending:
@@ -537,7 +558,6 @@ def probe_cross_check_1219():
         ("upload manifest missing", "sync上传清单无缺项校验, tar缺文件被管道静默吞"),
         ("main upload failed, continue", "sync主上传裸管道, set -e失败中止后续步骤"),
         ("timeout 60 python3 lab/bug_rl.py scan --fix", "sync BUG门禁无硬上限, 会卡住先上站"),
-        ("flock -w 60 8", "sync flock无等待上限, 并发静默卡死"),
         ("setsid nohup sh lab/public_site/hypo_heavy.sh", "hypo_heavy未setsid脱离进程组"),
         ("lab/public_site/panel_market_fetch.py --out lab/reports/panel_market.local.json",
          "panel兜底用了无镜像粘性的旧版抓取脚本"),
@@ -547,6 +567,11 @@ def probe_cross_check_1219():
     ]:
         if marker not in sync:
             out.append(finding("high", msg))
+    # flock等待上限(2026-12-23起可调): 接受字面 `flock -w 60 8` 或
+    # `flock -w "${SYNC_FLOCK_WAIT:-60}" 8`(默认60、autosync可传240);
+    # 无 -w 的裸 flock 8 仍判 high, 防探针因等价改写误报/漏报。
+    if not re.search(r'flock\s+-w\s+(?:"?\$\{SYNC_FLOCK_WAIT:-\d+\}"?|\d+)\s+8\b', sync):
+        out.append(finding("high", "sync flock无等待上限, 并发静默卡死"))
     wx_path = LAB / "distill/wechat_rss_sync.py"
     wx = wx_path.read_text(encoding="utf-8", errors="ignore")
     for marker, msg in [
@@ -645,6 +670,232 @@ def probe_cross_check_1221():
         out.append(finding("medium","403/429吞错继续请求回潮"))
     return out
 
+def probe_cross_check_1222():
+    """2026-12-22交叉查新坑: 探针异常正奖励/k预算被常驻探针吃满/门禁只看
+    末轮/备份basename碰撞/空快照覆写/去重口径不一致/时区未归一/无锁竞态。"""
+    out = []
+    src = (LAB / "bug_rl.py").read_text(encoding="utf-8", errors="ignore")
+    pmf = (SITE / "panel_market_fetch.py").read_text(encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("reward = " + "-3", "探针异常仍可能得正奖励, RL学坏回潮"),
+        ("len(always) + " + "3", "k预算被常驻探针吃满, Q选路死代码回潮"),
+        ("bad = max" + "(bad,", "门禁退出码只看最后一轮回潮"),
+        ("def _backup" + "_path", "备份basename碰撞回滚污染回潮"),
+        ("fcntl" + ".flock", "bug_rl state/ledger无并发锁回潮"),
+        ("_parse_ts" + "_cst", "热门票日期时区未归一回潮"),
+        ("bad" + "_lines", "hypo_pending坏行无容错回潮"),
+    ]:
+        if marker not in src: out.append(finding("high", msg))
+    for marker, msg in [
+        ("empty diff", "东财空diff仍记成功镜像粘性回潮"),
+        ("complete = not snap", "行情快照部分/全失败仍覆写报成功回潮"),
+        ("pending = list(SECTIONS)", "行情快照单分区瞬时失败无第二轮重试回潮(episode#667)"),
+    ]:
+        if marker not in pmf: out.append(finding("high", msg))
+    return out
+
+def probe_cross_check_1223():
+    """2026-12-23交叉查(hy4flash-free+kimi-k3.1-pro)新坑类: DS兜底绕质量
+    门禁/积分预算并发竞态/--person重复蒸馏/半提交永久已蒸/假设JSON截断
+    静默丢/子串归属误吸/dry-run写state/ETA首轮=now/正在蒸冒充。"""
+    out = []
+    ad = (LAB / "distill/auto_distill.py").read_text(encoding="utf-8", errors="ignore")
+    dp = (LAB / "distill/distill_progress.py").read_text(encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("_POINTS" + "_LOCK", "积分预算检查-调用-记账无串行锁, 并发超预算回潮"),
+        ("POINTS" + "_RESERVE", "积分调用无单次预留, 贴预算线超支回潮"),
+        ("ds_balance(force" + "=True)", "DS兜底用进程级旧余额, 门槛穿透回潮"),
+        ("parse_output" + "_status", "假设JSON无状态区分, 静默丢/空数组二次调用回潮"),
+        ("source" + "_slug", "假设归属无结构化slug, 子串误吸回潮"),
+        ("拒绝重复" + "蒸馏", "--person可重复蒸馏覆盖报告/重复入队回潮"),
+        ("LOCK_EX | fcntl" + ".LOCK_NB", "auto_distill无跨进程锁, 重复D-id回潮"),
+        ("_atomic_write" + "_text", "state/报告非原子写, 截断损坏回潮"),
+    ]:
+        if marker not in ad: out.append(finding("high", msg))
+    if 'e["name"] in str(h.get("source"' in ad:
+        out.append(finding("medium", "tracking子串归属回潮"))
+    for marker, msg in [
+        ("(base.hour // 6) * 6", "ETA首轮未对齐6小时边界, next_run_at=now回潮"),
+        ('"ready": ready', "distill_progress无ready字段, 正在蒸冒充回潮"),
+        ("os.replace(tmp, out)", "进度快照非原子写回潮"),
+    ]:
+        if marker not in dp: out.append(finding("medium", msg))
+    if '"2026-12-17"' in dp:
+        out.append(finding("low", "recent固定日期伪造回潮"))
+    return out
+
+
+def probe_cross_check_1224():
+    """2026-12-24交叉查(hy4flash-free+glm-5.4)新坑类: 能力分裸读崩溃停更/
+    因子导入缺sys.modules注册必失败写死兜底/已裁决含封存态虚增/目标数学
+    不可达/需求清单无锁非原子写/同步子进程无超时/环境变量假值误跳同步。"""
+    out = []
+    # capability.py 已于 2026-12-24 按 Cin 裁决删除: 原能力分回潮标记检查随之摘除,
+    # 本探针只保留 requirements.py 部分 (能力分坑类留档见 docstring 与删除留档目录)。
+    req = (LAB / "requirements.py").read_text(encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("fcntl" + ".flock", "requirements读-改-写无文件锁回潮"),
+        ("os.replace(tmp, " + "PATH)", "requirements.json非原子落盘回潮"),
+        ("timeout=" + "300", "requirements同步子进程无超时回潮"),
+        ('"true", "yes"', "REQUIREMENTS_NO_SYNC假值(0/false)误跳同步回潮"),
+    ]:
+        if marker not in req: out.append(finding("high", msg))
+    return out
+
+def probe_cross_check_1225():
+    """2026-12-25交叉查(hy4flash-free; minimax超时无产出)新坑类: 固定tmp
+    并发竞态/队列单行损坏整轮崩/特例覆写高优先级状态/CI未校验有限性与
+    顺序/asof截断后元数据未同步/顶层混版本凑n门槛/同日期文件重复计入/
+    快照日未校验致解析崩溃。"""
+    out = []
+    hypo = (LAB / "distill/hypo_auto_backtest.py").read_text(
+        encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("{os.getpid()}" + ".tmp", "hypo输出tmp无pid, 并发共享竞态回潮"),
+        ("队列第" , "hypo队列无逐行容错, 坏行整轮崩回潮"),
+        ("isinstance(eng, " + "dict)", "hypo引擎顶层非dict未拒收回潮"),
+        ("math.isfinite", "hypo _ci未校验有限性/区间顺序回潮"),
+        ("not eng.get(hid)", "hypo UNTESTABLE以键存在判空, null占位覆盖回潮"),
+        ('"初步通过", "判死", "证据不足")', "hypo D-011特例未限定数字裁决, 吞前置状态回潮"),
+    ]:
+        if marker not in hypo: out.append(finding("high", msg))
+    reg = (LAB / "regime_forecast.py").read_text(
+        encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("seen" + "_dates", "regime同日期文件未去重, 重复计入回潮"),
+        ('sources_t["index' + '_latest"]', "regime asof截断后index_latest未同步回潮"),
+        ("混合版本汇总", "regime顶层混版本verdict凑n门槛回潮"),
+        ("min_history) + 1", "regime backtest span起点多偏移一天回潮"),
+        ("fromisoformat(snap" + "_day)", "regime panel快照日未校验, 脏fetched_at崩溃回潮"),
+    ]:
+        if marker not in reg: out.append(finding("high", msg))
+    return out
+
+
+def probe_cross_check_1226():
+    """2026-12-26交叉查(hy4flash-free+kimi-k3.1-pro双模型同指多条)新坑类:
+    ||上下文抑制set -e致构建失败不中止/哈希先于重启成功写入失败不重试/
+    timer安装失败仍报ok/shadow回写直截断正式文件/本地账本损坏当空账本
+    覆盖/队列md5失败被cut吞掉误判未变/hot回拉无时间戳校验装坏pull/
+    公众号200空体当成功/同URL重复行不去重/分页上限静默截断。"""
+    out = []
+    sync = (LAB / "public_site/sync_and_build.sh").read_text(
+        encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("build_site failed, abort sync", "sync构建失败无显式中止回潮(||上下文抑制set -e)"),
+        ("restart NEW-auto-iterate && echo", "sync .auto_hash先于重启成功写入回潮"),
+        ("restart NEW-public-site && echo", "sync .app_hash先于重启成功写入回潮"),
+        ("shadow_ledger.json" + ".tmp", "sync shadow回写未走临时文件+校验+mv, 断线截断回潮"),
+        ('shadow_ledger.json", required=True)', "sync本地账本损坏当空账本兜底覆盖回潮"),
+        ("QH_FULL=$(md5sum", "sync队列md5失败被cut吞掉误判未变回潮"),
+        ("is-active NEW-shadow-live.timer && echo", "sync shadow-live timer失败仍报ok回潮"),
+        ("is-active NEW-youzi-live.timer && echo", "sync youzi-live timer失败仍报ok回潮"),
+        ("ts(pull) is not None and len(", "sync hot回拉无有效时间戳校验装坏pull回潮"),
+    ]:
+        if marker not in sync: out.append(finding("high", msg))
+    wrs = (LAB / "distill/wechat_rss_sync.py").read_text(
+        encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("EMPTY" + "_BODY", "wechat HTTP200空响应体当成功回潮"),
+        ("已合并去重", "wechat同URL重复行未去重回潮"),
+        ("结果可能截断", "wechat分页达上限静默截断回潮"),
+        ("响应结构异常", "wechat文章接口缺data结构未判失败回潮"),
+    ]:
+        if marker not in wrs: out.append(finding("high", msg))
+    return out
+
+
+def probe_cross_check_1227():
+    """2026-12-27交叉查(hy4flash-free单模型, 付费池已到期自动只跑免费档)
+    新坑类: SSE重渲染绕过服务端去重/数值口径/SSE通道推了信号前端空消费/
+    singleflight失败不共享逐个重打上游/索引解析失败把空表固化到新mtime/
+    负数Content-Length读到EOF挂死线程/注册忽略自动登录失败谎报已登录/
+    SSE释放异常连带跳过全局计数递减/实时计数算了不写回DOM/CSS变量名
+    写错未定义/持仓日期用UTC凌晨差一天/轮询整表重渲染清空未提交输入/
+    问询限流先计次后解析且IP桶无界/6位数字未经索引校验冒充股票代码/
+    顶栏快照时间不随推送更新/瞭望塔轮次文案多处口径冲突且标题重复拼接。"""
+    out = []
+    app = (LAB / "public_site/app.py").read_text(
+        encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("_fail" + "_cache", "evaluate失败结果未短TTL共享, 失败惊群回潮"),
+        ("注册成功但自动登录失败", "注册未检查自动登录失败, 谎报已登录回潮"),
+        ("any(r[0] == m.group(1)", "ask 6位数字未经股票索引校验冒充代码回潮"),
+        ("_ask_hits.pop(k, None)", "ask限流IP桶无过期清理回潮"),
+        ("每日一轮（08:40）五主题并行", "app瞭望塔轮次文案口径回潮"),
+    ]:
+        if marker not in app: out.append(finding("high", msg))
+    if "_stock_index.update(mtime=mtime, rows=[])" in app:
+        out.append(finding("high", "索引解析失败仍把空表固化到新mtime回潮"))
+    if app.count('max(0, min(int(self.headers.get(') < 2:
+        out.append(finding("high", "Content-Length未双处钳制负数, read(-1)挂死回潮"))
+    sse_seg = app[app.find("def _sse"):]
+    sse_seg = sse_seg[:sse_seg.find("def do_POST")]
+    if "sse_release" in sse_seg and "except Exception" not in (
+            sse_seg[sse_seg.find("sse_release") - 200:
+                    sse_seg.find("sse_release") + 50]):
+        out.append(finding("high", "SSE释放异常未兜底, 全局计数递减可被跳过回潮"))
+    chan_seg = app[app.find("def _sse_channels"):app.find("def _file_hash")]
+    if '"hot":' in chan_seg:
+        out.append(finding("high", "hot空转SSE通道回潮(前端无消费)"))
+    bs = (LAB / "public_site/build_site.py").read_text(
+        encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("byLeader", "SSE行情JS未移植dedupe_market去重回潮"),
+        ("getElementById('gpu-fleet" + "-ran')", "GPU摘要今日已跑未随tickGpu回写回潮"),
+        ("getElementById('hdr" + "-fetched')", "顶栏快照时间未随行情推送更新回潮"),
+        ("bj" + "Date", "持仓日期仍用UTC口径回潮"),
+        ("_svC", "游资轮询重渲染未保留未提交输入回潮"),
+        ("每日一轮（08:40）· 五主题并行与说明", "瞭望塔折叠标题口径/重复拼接回潮"),
+    ]:
+        if marker not in bs: out.append(finding("high", msg))
+    for bad in ("var(--mut)", "var(--txt)", "var(--border)"):
+        if bad in bs:
+            out.append(finding("high", f"CSS未定义变量{bad}回潮"))
+    if "on('hot'" in bs:
+        out.append(finding("high", "前端hot空处理器回潮"))
+    return out
+
+
+def probe_cross_check_1228():
+    """2026-12-28交叉查(hy4flash-free单模型, 付费池已到期自动只跑免费档)
+    新坑类: 盈亏比收益封顶1.5但评级按未封顶口径写死致优档永不可达/
+    不复权口径静默兜底前复权数据/全平序列RSI误报100超买/实时价混日线
+    区间分位越界[0,100]/热榜条目schema随分支缺字段/过热票回灌推荐且
+    风险标签被剥离无记录/常数价筹码分布造假峰值/腾讯旧域名501已死
+    未切镜像/热榜名次先截断后过滤致跳号/固定.tmp并发写竞态。"""
+    out = []
+    se = (LAB / "stock_evaluate.py").read_text(encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("proxy.finance.qq.com/ifzqgtimg", "stock_evaluate未切腾讯可用镜像域名回潮"),
+        ('node.get("day") or []', "stock_evaluate不复权口径未只取day回潮"),
+        ("中性50, 不误报超买", "全平序列RSI仍误报100回潮"),
+        ("压力位在目标1之外", "盈亏比评级仍含封顶口径下不可达档位回潮"),
+        ("position_raw_pct", "20日分位未保留原始值/未钳制标注回潮"),
+        ("筹码分布不可计算", "常数价筹码分布仍造假峰值回潮"),
+    ]:
+        if marker not in se: out.append(finding("high", msg))
+    if 'node.get("qfqday")' in se:
+        out.append(finding("high", "stock_evaluate前复权qfqday兜底回潮"))
+    if "web.ifzq.gtimg.cn/appstock" in se:
+        out.append(finding("high", "stock_evaluate腾讯501旧域名回潮"))
+    hs = (LAB / "public_site/hot_stocks_fetch.py").read_text(
+        encoding="utf-8", errors="ignore")
+    for marker, msg in [
+        ("valid = [it for it in sorted", "热榜名次未先过滤后枚举, 跳号回潮"),
+        ("s.setdefault(k, None)", "热榜条目schema未统一补齐回潮"),
+        ("过热警惕·仅观察", "过热推荐票未补风险标签回潮"),
+        ("候选全部过热", "过热全回灌未如实记录回潮"),
+        ("mkstemp", "hot输出仍固定.tmp名并发竞态回潮"),
+    ]:
+        if marker not in hs: out.append(finding("high", msg))
+    if hs.count('"main_net_pct"') < 3:
+        out.append(finding("high", "hot条目main_net_pct字段未全分支补齐回潮"))
+    if "\n                import time" in hs:
+        out.append(finding("high", "hot main内层import time遮蔽模块级time致评分中断回潮"))
+    return out
+
+
 def probe_no_tzzb():
     """2026-12-19 Cin 要求去掉同花顺投资账本: production 不得回潮
     TZZB 凭据/接口/断开告警; 网站手填持仓与同花顺热榜不在此列。"""
@@ -658,7 +909,7 @@ def probe_no_tzzb():
     return out
 
 
-PROBES = {  # name: (fn, critical_always_run, cost_hint)
+PROBES = {  # name: (fn, critical_always_run)
     "market_dupes": (probe_market_dupes, True), "freshness": (probe_freshness, True),
     "stale_copy": (probe_stale_copy, True), "counts": (probe_counts, False),
     "copy_fork": (probe_copy_fork, False), "build_fresh": (probe_build_fresh, False),
@@ -676,33 +927,60 @@ PROBES = {  # name: (fn, critical_always_run, cost_hint)
     "cross_check_1219": (probe_cross_check_1219, False),
     "cross_check_1220": (probe_cross_check_1220, False),
     "cross_check_1221": (probe_cross_check_1221, False),
+    "cross_check_1222": (probe_cross_check_1222, False),
+    "cross_check_1223": (probe_cross_check_1223, False),
+    "cross_check_1224": (probe_cross_check_1224, False),
+    "cross_check_1225": (probe_cross_check_1225, False),
+    "cross_check_1226": (probe_cross_check_1226, False),
+    "cross_check_1227": (probe_cross_check_1227, False),
+    "cross_check_1228": (probe_cross_check_1228, False),
     "gate_hardening": (probe_gate_hardening, True),
     "no_tzzb": (probe_no_tzzb, True),
 }
 
 # ---------------- 白名单自动修复 ----------------
+def _backup_path(bak, p):
+    # 2026-12-22交叉查: 同basename两副本(panel_market.json x2)备份互相
+    # 覆盖, 回滚把副本旧内容写回主文件。用相对ROOT展平路径做键。
+    try: rel = Path(p).resolve().relative_to(ROOT)
+    except Exception: rel = Path(Path(p).name)
+    return bak / "_".join(rel.parts)
 def _backup(paths):
-    d = BACKUP_D / now().strftime("%Y%m%d-%H%M%S"); d.mkdir(parents=True, exist_ok=True)
+    d = BACKUP_D / (now().strftime("%Y%m%d-%H%M%S")
+                    + f"-{os.getpid()}-{time.time_ns() % 10**6:06d}")
+    d.mkdir(parents=True, exist_ok=True)
     for p in paths:
-        if Path(p).exists(): shutil.copy2(p, d / Path(p).name)
+        if Path(p).exists(): shutil.copy2(p, _backup_path(d, p))
     return d
 
 def fix_dedupe_panel():
+    # 2026-12-22交叉查: 与probe_market_dupes同口径(完整数值签名+别名
+    # 名称不同才删), 空code不判重, changed逐文件独立, 写回indent=2
+    # 与抓取端一致(旧版跨文件共用changed会连带重写干净副本致分叉误报)。
     changed = []
     for p in [LAB/"reports/panel_market.json", SITE/"panel_market.json"]:
         d = load_json(p)
         if not d: continue
+        file_changed = []
         for sec in ("heat", "fund_flow"):
             for key, rows in list((d.get(sec) or {}).items()):
                 if not isinstance(rows, list): continue
-                seen_code, seen_alias, keep = set(), set(), []
+                seen_code, alias, keep = set(), {}, []
                 for r in rows:
                     base = re.sub(r"[ⅠⅡⅢIV]+$", "", str(r.get("name", "")))
-                    sig = (base, r.get("leader_code"), r.get("chg_pct"))
-                    if r.get("code") in seen_code or sig in seen_alias: changed.append(f"{sec}.{key}:{r.get('name')}"); continue
-                    seen_code.add(r.get("code")); seen_alias.add(sig); keep.append(r)
+                    sig = (r.get("leader_code"), r.get("chg_pct"),
+                           r.get("amount_yi") or r.get("main_net_yi"))
+                    dup_code = bool(r.get("code")) and r.get("code") in seen_code
+                    dup_alias = (base in alias and alias[base][0] != r.get("name")
+                                 and sig == alias[base][1])
+                    if dup_code or dup_alias:
+                        file_changed.append(f"{sec}.{key}:{r.get('name')}"); continue
+                    if r.get("code"): seen_code.add(r.get("code"))
+                    alias[base] = (r.get("name"), sig); keep.append(r)
                 d[sec][key] = keep
-        if changed: p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        if file_changed:
+            p.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+            changed.extend(file_changed)
     return changed
 
 def fix_dedupe_hot():
@@ -711,8 +989,9 @@ def fix_dedupe_hot():
         for key in ("hot", "recommended"):
             seen, keep = set(), []
             for r in h.get(key, []):
-                if r.get("code") in seen: changed.append(str(r.get("code"))); continue
-                seen.add(r.get("code")); keep.append(r)
+                if r.get("code") and r.get("code") in seen: changed.append(str(r.get("code"))); continue
+                if r.get("code"): seen.add(r.get("code"))
+                keep.append(r)
             h[key] = keep
         if changed: p.write_text(json.dumps(h, ensure_ascii=False), encoding="utf-8")
     return changed
@@ -734,7 +1013,9 @@ def fix_hot_date():
     from datetime import timedelta as _td
     p = SITE/"hot_stocks.json"; h = load_json(p)
     if not h: return []
-    f = datetime.fromisoformat(str(h.get("fetched_at", "")))
+    f = _parse_ts_cst(h.get("fetched_at", ""))
+    if not (f.hour < 9 and h.get("date") == f.strftime("%Y-%m-%d")):
+        return []  # 非盘前误标不乱改日期
     d = f - _td(days=1)
     while d.weekday() >= 5: d -= _td(days=1)
     h["date"] = d.strftime("%Y-%m-%d")
@@ -769,7 +1050,24 @@ def context(state, fp):
     if fp == state["last_fp"]: return "idle"
     return "changed"
 
-def episode(state, full=False, fix=False, k=6, rng=None):
+def episode(state, full=False, fix=False, k=14, rng=None):
+    """2026-12-22交叉查: daemon与sync门禁并发会竞态覆盖state/ledger。
+    全episode持flock独占锁; 进锁后若磁盘state更新(别进程刚跑完)先同步,
+    防拿旧state覆盖新Q值。"""
+    import fcntl
+    STATE_F.parent.mkdir(parents=True, exist_ok=True)
+    lock_f = open(STATE_F.with_name("bug_rl.lock"), "a+")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        disk = load_state()
+        if disk.get("episodes", 0) > state.get("episodes", 0):
+            state.clear(); state.update(disk)
+        return _episode_inner(state, full=full, fix=fix, k=k, rng=rng)
+    finally:
+        try: fcntl.flock(lock_f, fcntl.LOCK_UN)
+        finally: lock_f.close()
+
+def _episode_inner(state, full=False, fix=False, k=14, rng=None):
     rng = rng or random
     fp = fingerprint(); ctx = context(state, fp)
     state["episodes"] += 1
@@ -778,9 +1076,12 @@ def episode(state, full=False, fix=False, k=6, rng=None):
     if full or state["episodes"] % FULL_EVERY == 0:
         chosen, mode = names, "full_scan"
     else:
-        chosen = [n for n in names if PROBES[n][1]]
+        always = [n for n in names if PROBES[n][1]]
+        chosen = list(always)
         rest = [n for n in names if n not in chosen]
-        while rest and len(chosen) < k:
+        # 常驻探针已11个>旧k=6, Q选路永不执行(2026-12-22交叉查);
+        # 预算至少常驻+3个epsilon-greedy探索位
+        while rest and len(chosen) < max(k, len(always) + 3):
             if rng.random() < eps:
                 pick = rng.choice(rest); mode_pick = "explore"
             else:
@@ -790,9 +1091,15 @@ def episode(state, full=False, fix=False, k=6, rng=None):
     results, total_reward, fixed, unfixed = {}, 0.0, [], []
     for name in chosen:
         fn = PROBES[name][0]
+        probe_error = False
         try: finds = fn()
-        except Exception as e: finds = [finding("medium", f"探针自身异常 {name}: {str(e)[:140]}")]
-        reward = sum(SEV_W[f["severity"]] for f in finds) if finds else -0.1
+        except Exception as e:
+            probe_error = True
+            finds = [finding("medium", f"探针自身异常 {name}: {str(e)[:140]}")]
+            unfixed.append(f"{name}: 探针自身异常 {str(e)[:120]}")
+        # 探针崩溃不能得正奖励(旧版+1>健康无发现-0.1, 策略专挑坏探针)
+        reward = -3 if probe_error else \
+            (sum(SEV_W[f["severity"]] for f in finds) if finds else -0.1)
         # 自动修复: 白名单 + 备份 + 复检 + 失败回滚
         if fix:
             for f in list(finds):
@@ -807,12 +1114,12 @@ def episode(state, full=False, fix=False, k=6, rng=None):
                             finds[:] = [x for x in finds if x.get('fix') != fx]; state["fixed_total"] += 1
                         elif changed and still:
                             for p in paths:
-                                b = bak / Path(p).name
+                                b = _backup_path(bak, p)
                                 if b.exists(): shutil.copy2(b, p)
                             reward -= 5; unfixed.append(f"{name}:{fx} 修复后复检仍失败, 已回滚")
                     except Exception as e:
                         for p in paths:
-                            b = bak / Path(p).name
+                            b = _backup_path(bak, p)
                             if b.exists(): shutil.copy2(b, p)
                         reward -= 5; unfixed.append(f"{name}:{fx} 修复异常已回滚: {str(e)[:120]}")
         key = f"{ctx}|{name}"
@@ -864,10 +1171,12 @@ def main(argv=None):
     bad = 0
     rounds = 1 if a.cmd == "scan" else (10**9 if a.cmd == "daemon" else a.episodes)
     for i in range(rounds):
+        state = load_state()  # 每轮重读, 防daemon长跑拿旧state覆盖
         rec = episode(state, full=a.full, fix=a.fix)
         txt, n = report(rec); print(txt, flush=True)
-        bad = sum(1 for fs in rec["findings"].values() for f in fs
-                  if f["severity"] in ("critical", "high"))
+        # 门禁看全部轮次最坏值, 不是只看最后一轮(2026-12-22交叉查)
+        bad = max(bad, sum(1 for fs in rec["findings"].values() for f in fs
+                           if f["severity"] in ("critical", "high")))
         if i + 1 < rounds and a.interval: time.sleep(a.interval)
     return 2 if bad else 0
 
