@@ -44,11 +44,32 @@ def ds_spend():
         return None
     first_t, first_b = bal[0]
     last_t, last_b = bal[-1]
-    return {"balance_cny": last_b, "balance_at": last_t,
-            "spent_since_first_record_cny": round(first_b - last_b, 2),
-            "first_record_at": first_t,
-            "note": "本地auto_iterate账本余额差; 服务器轮次未回流本地时数据偏旧,"
-                    "以DS平台余额为准, 不冒充最新"}
+    out = {"balance_cny": last_b, "balance_at": last_t,
+           "spent_since_first_record_cny": round(first_b - last_b, 2),
+           "first_record_at": first_t,
+           "note": "本地auto_iterate账本余额差; 服务器轮次未回流本地时数据偏旧,"
+                   "以DS平台余额为准, 不冒充最新"}
+    # 2026-12-23 UX全修(v74): 账本值是最后一次舰队消费后的记录,另接
+    # DeepSeek 平台 API 实时核验(只读 balance 端点)。fail-soft:调不通
+    # 就只用账本值,页面如实标注非实时,绝不拿旧值冒充最新。
+    try:
+        import subprocess
+        import sys
+        cli = os.path.expanduser(
+            "~/workspace/custom-connectors/custom.deepseek/bin/deepseek.py")
+        if os.path.exists(cli):
+            r = subprocess.run([sys.executable, cli, "balance"],
+                               capture_output=True, text=True, timeout=25)
+            for b in (json.loads(r.stdout).get("balance_infos") or []):
+                if b.get("currency") == "CNY":
+                    live = float(b.get("total_balance"))
+                    out["balance_live_cny"] = live
+                    out["balance_live_at"] = datetime.now(BJ).strftime(
+                        "%Y-%m-%d %H:%M")
+                    out["spent_vs_live_cny"] = round(first_b - live, 2)
+    except Exception:
+        pass
+    return out
 
 
 def build(now=None):
