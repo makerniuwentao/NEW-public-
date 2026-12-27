@@ -81,6 +81,8 @@ def check_test_baseline(tests: Path) -> dict:
         c = cur.get(name)
         if c is None:
             weakened.append(f"{name} 被删除")
+        elif c.get("syntax_error"):
+            weakened.append(f"{name} 语法错误无法解析")
         elif c["methods"] < b["methods"] or c["asserts"] < b["asserts"]:
             weakened.append(f"{name} 方法{b['methods']}->{c['methods']} "
                             f"断言{b['asserts']}->{c['asserts']}")
@@ -234,32 +236,126 @@ def check_redlines(target: Path) -> list[dict]:
                 "detail": "run() 中 KILL_SWITCH 先于 ACCOUNT_HALT 与模式分发" if kill_ok
                           else "KILL_SWITCH 优先级不成立"})
 
-    local = {p.stem for p in target.rglob("*.py")} | {p.name for p in target.iterdir() if p.is_dir()}
-    stdlib = getattr(sys, "stdlib_module_names", set())
-    bad, optional_seen = [], set()
+    scan = scan_imports(target)
+    out.append({"name": "redline_zero_third_party",
+                "ok": scan["ok"], "parse_errors": scan["parse_errors"],
+                "detail": scan["detail"]})
+    return out
+
+
+# 显式登记的 namespace package（无 __init__.py 的本地包）；默认空，新增须人工登记
+NAMESPACE_PACKAGES: set = set()
+
+
+def _const_str(node):
+    """静态字符串常量（含常量拼接）；无法静态确定返回 None。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        a, b = _const_str(node.left), _const_str(node.right)
+        if a is not None and b is not None:
+            return a + b
+    return None
+
+
+def scan_imports(target: Path) -> dict:
+    """零第三方依赖扫描（Codex 2026-12-23 审计 A2/A3 修复）。
+
+    - 本地白名单只认顶层模块（target/*.py）与常规包（target/<pkg>/__init__.py），
+      嵌套同名文件/数据目录不再冒充顶层模块；namespace 包须显式登记。
+    - 动态导入 __import__/importlib.import_module（含别名）同样扫描；
+      参数无法静态确定一律红灯（fail-closed，防变量拼接绕过）。
+    - 可选 SDK（ths_sdk_*）只允许 try/except 包围的受保护导入，裸导入红灯。
+    - SyntaxError 计红灯；无 sys.stdlib_module_names（Python<3.10）计红灯不误杀。
+    """
+    target = Path(target)
+    local = {p.stem for p in target.glob("*.py")}
+    local |= {p.name for p in target.iterdir()
+              if p.is_dir() and (p / "__init__.py").exists()}
+    local |= NAMESPACE_PACKAGES
+    stdlib = getattr(sys, "stdlib_module_names", None)
+    bad, optional_seen, parse_errors = [], set(), []
+    if not stdlib:
+        return {"ok": False, "bad": [], "parse_errors": [],
+                "detail": "sys.stdlib_module_names 不可用（需 Python>=3.10），依赖扫描无法判定，红灯"}
     for f in sorted(target.rglob("*.py")):
         if "__pycache__" in f.parts:
             continue
+        rel = f.relative_to(target)
         try:
             tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"))
-        except SyntaxError:
+        except SyntaxError as exc:
+            parse_errors.append(f"{rel}: {exc.msg} L{exc.lineno}")
             continue
+        # try/except 包围的节点集合（受保护导入判定）
+        guarded = set()
         for node in ast.walk(tree):
-            mods = []
+            if isinstance(node, ast.Try):
+                for sub in node.body:
+                    guarded.update(id(n) for n in ast.walk(sub))
+        # importlib 别名收集：import importlib as il / from importlib import import_module as im
+        il_alias, im_alias = {"importlib"}, set()
+        for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                mods = [a.name.split(".")[0] for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                mods = [node.module.split(".")[0]]
-            for mod in mods:
-                if mod in OPTIONAL_IMPORTS:
+                for a in node.names:
+                    if a.name == "importlib":
+                        il_alias.add(a.asname or "importlib")
+            elif (isinstance(node, ast.ImportFrom) and node.level == 0
+                  and node.module == "importlib"):
+                for a in node.names:
+                    if a.name in ("import_module", "*"):
+                        im_alias.add(a.asname or "import_module")
+
+        def judge(mod, node, kind="import"):
+            if mod in OPTIONAL_IMPORTS:
+                if id(node) in guarded:
                     optional_seen.add(mod)
-                elif mod not in stdlib and mod not in local and mod != "__future__":
-                    bad.append(f"{f.relative_to(target)}: {mod}")
-    out.append({"name": "redline_zero_third_party", "ok": not bad,
-                "detail": ("全部 import 为标准库/本地模块"
-                           + (f"；可选导入 {sorted(optional_seen)} 不在包内、失败被捕获" if optional_seen else ""))
-                          if not bad else f"第三方 import: {bad[:5]}"})
-    return out
+                else:
+                    bad.append(f"{rel}: {mod}（可选SDK未受try/except保护）")
+            elif mod not in stdlib and mod not in local and mod != "__future__":
+                bad.append(f"{rel}: {mod}（{kind}）")
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    judge(a.name.split(".")[0], node)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                judge(node.module.split(".")[0], node)
+            elif isinstance(node, ast.ImportFrom) and node.level >= 1 and not node.module:
+                # 相对导入只许本地子模块，防 from . import <第三方> 绕过
+                for a in node.names:
+                    if a.name == "*":
+                        continue
+                    cand = f.parent / a.name
+                    if not ((f.parent / f"{a.name}.py").exists()
+                            or (cand / "__init__.py").exists()
+                            or a.name in local):
+                        bad.append(f"{rel}: 相对导入非本地模块 {a.name}")
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                is_dyn = (
+                    (isinstance(fn, ast.Name) and fn.id in ({"__import__"} | im_alias))
+                    or (isinstance(fn, ast.Attribute) and fn.attr == "import_module"
+                        and isinstance(fn.value, ast.Name) and fn.value.id in il_alias)
+                    or (isinstance(fn, ast.Attribute) and fn.attr == "__import__"
+                        and isinstance(fn.value, ast.Name) and fn.value.id == "builtins"))
+                if (isinstance(fn, ast.Name) and fn.id == "getattr" and len(node.args) >= 2
+                        and _const_str(node.args[1]) in ("__import__", "import_module")):
+                    bad.append(f"{rel}: getattr 间接取动态导入函数 L{node.lineno}（fail-closed）")
+                if is_dyn:
+                    arg = node.args[0] if node.args else next(
+                        (k.value for k in node.keywords if k.arg == "name"), None)
+                    name = _const_str(arg) if arg is not None else None
+                    if name is None:
+                        bad.append(f"{rel}: 动态导入参数无法静态确定 L{node.lineno}（fail-closed）")
+                    else:
+                        judge(name.split(".")[0], node, kind="动态导入")
+    ok = not bad and not parse_errors
+    return {"ok": ok, "bad": bad, "parse_errors": parse_errors,
+            "optional_seen": sorted(optional_seen),
+            "detail": ("全部 import（含动态）为标准库/顶层本地模块"
+                       + (f"；可选导入 {sorted(optional_seen)} 受try/except保护" if optional_seen else ""))
+                      if ok else f"第三方/违规 import: {bad[:5]}；AST解析失败: {parse_errors[:5]}"}
 
 
 def run_harness(target: Path, tests: Path) -> dict:
@@ -268,7 +364,7 @@ def run_harness(target: Path, tests: Path) -> dict:
     checks.extend(check_redlines(target))
     from datetime import datetime, timedelta, timezone
     return {"target": str(target), "tests": str(tests),
-            "ok": all(c["ok"] for c in checks), "checks": checks,
+            "ok": bool(checks) and all(c.get("ok") is True for c in checks), "checks": checks,
             "gate_type": "code_regression+redlines",
             "statistical_validation": "not_evaluated_by_this_gate",
             "timestamp": datetime.now(timezone(timedelta(hours=8))).isoformat(),
@@ -307,7 +403,7 @@ def main(argv=None) -> int:
         for c in result["checks"]:
             print(f"[{'PASS' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}")
         print(f"=== {'ALL PASS' if result['ok'] else 'FAILED'} "
-              f"({sum(c['ok'] for c in result['checks'])}/{len(result['checks'])}) ===")
+              f"({sum(c.get('ok') is True for c in result['checks'])}/{len(result['checks'])}) ===")
     return 0 if result["ok"] else 1
 
 
