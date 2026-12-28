@@ -90,7 +90,7 @@ One discipline core, four research lines. Status as of 2026-12-28.
 ## Papers & external platforms
 
 - Working paper on the validation-factory methodology: SSRN #7853958 (under review).
-- WorldQuant BRAIN: 8 ACTIVE alphas, Score 5,826, Silver (IS basis, score as of 2026-12-27; not employed by WorldQuant).
+- WorldQuant BRAIN: 8 ACTIVE alphas, Score 7,676, Silver (IS basis, score as of 2026-12-28; not employed by WorldQuant).
 - Numerai: first unstaked submission completed (Round 1424).
 
 ## What's included
