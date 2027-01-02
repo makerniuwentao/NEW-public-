@@ -1,8 +1,8 @@
-# NEW
+# ASSAY
 
-**历史快照（2026-12-28）** · NEW 跨市场量化研究。队列共 1,362 条假设，其中 425 条有首轮裁决，937 条因证据不足封存。未证明任何策略具有正期望。
+**历史快照（2026-12-28）** · ASSAY 跨市场量化研究。队列共 1,362 条假设，其中 425 条有首轮裁决，937 条因证据不足封存。未证明任何策略具有正期望。
 
-**Historical snapshot (2026-12-28)** · NEW cross-market research. Of 1,362 queued hypotheses, 425 received a first-pass decision and 937 were sealed for insufficient evidence. No positive expectancy was established.
+**Historical snapshot (2026-12-28)** · ASSAY cross-market research. Of 1,362 queued hypotheses, 425 received a first-pass decision and 937 were sealed for insufficient evidence. No positive expectancy was established.
 
 **Honest status:** alert/research only, **no automatic order placement**. No strategy here is proven to have positive expectancy; hypotheses must pass backtest + shadow validation (n>=30, CI lower bound > 0) before any production use. Past backtests do not guarantee future returns. Not investment advice.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""强化学习式 BUG 自查修复循环 (NEW 系统).
+"""强化学习式 BUG 自查修复循环 (ASSAY 系统).
 
 不是口号式"RL": 这是一个上下文老虎机 / 表格 Q-learning 巡检器。
   状态 state   : 系统变更上下文 (cold_start / idle / changed)
@@ -32,7 +32,7 @@ import argparse, hashlib, json, os, py_compile, random, re, shutil, subprocess, 
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent          # NEW/
+ROOT = Path(__file__).resolve().parent.parent          # ASSAY/
 LAB = ROOT / "lab"; SITE = LAB / "public_site"; WWW = SITE / "www"
 STATE_F = LAB / "reports" / "bug_rl_state.json"
 LEDGER_F = LAB / "reports" / "bug_rl_ledger.jsonl"

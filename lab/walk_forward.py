@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NEW lab 滚动验证 + 入场口径对齐评估（轨道二）。
+"""ASSAY lab 滚动验证 + 入场口径对齐评估（轨道二）。
 
 1) walk-forward：入场点按日期切折，每折训练 12 个月 / 测试 3 个月、
    步进 3 个月（测试段互不重叠）。参数组在同一批入场点成对比较；
@@ -402,7 +402,7 @@ class AlignedScanner:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="NEW lab 滚动验证")
+    ap = argparse.ArgumentParser(description="ASSAY lab 滚动验证")
     ap.add_argument("--data-dir", default=str(bt.DATA_DIR))
     ap.add_argument("--json", default="")
     args = ap.parse_args(argv)

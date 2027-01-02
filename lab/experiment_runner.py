@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NEW lab 实验运行器（代码门禁打包器）。
+"""ASSAY lab 实验运行器（代码门禁打包器）。
 
 SG1 统计筛选独立于代码回归(eval_harness)和风控红线子集复核。
 代码门禁本身不做统计验证，其 statistical_validation 恒为
@@ -376,7 +376,7 @@ def run_experiment(name: str, hypothesis: str = "", patch: str | None = None,
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="NEW lab 实验运行器（SG1 + 代码双门禁）")
+    ap = argparse.ArgumentParser(description="ASSAY lab 实验运行器（SG1 + 代码双门禁）")
     ap.add_argument("--name", required=True, help="实验名")
     ap.add_argument("--hypothesis", default="", help="假设 ID、空格和完整假设描述")
     ap.add_argument("--patch", default=None, help="统一 diff 文件路径")

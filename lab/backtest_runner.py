@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NEW lab 真实回测运行器（L4 地基，参数化退出回测）。
+"""ASSAY lab 真实回测运行器（L4 地基，参数化退出回测）。
 
 与 production 的关系：production/exit_plan.py 的参数（2×ATR、1.5R/2.5R、
 移动保护线 4.5%/4.0%）是硬编码常量。为不污染 production，本模块在 lab
@@ -784,7 +784,7 @@ def format_report(rep: dict) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="NEW lab 真实回测")
+    ap = argparse.ArgumentParser(description="ASSAY lab 真实回测")
     ap.add_argument("--fetch", type=int, default=0, help="抓取 N 只真实日线到 lab/data")
     ap.add_argument("--fetch-tencent", type=int, default=0,
                     help="腾讯限速扩样：缓存总量目标 N 只")
