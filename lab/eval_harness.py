@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NEW lab 代码回归门禁（第一道门禁，100% 离线）。
+"""ASSAY lab 代码回归门禁（第一道门禁，100% 离线）。
 
 注意（2026-12-19 终审加固）：本门禁只验代码回归与风控红线字面量，
 不做回测/样本量/置信区间等统计验证；统计验证由假设回测与影子
@@ -374,7 +374,7 @@ def run_harness(target: Path, tests: Path) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="NEW lab 评估门禁")
+    ap = argparse.ArgumentParser(description="ASSAY lab 评估门禁")
     ap.add_argument("--target", default="production", help="production 或目录路径")
     ap.add_argument("--tests", default=None, help="测试目录（默认 <项目>/tests）")
     ap.add_argument("--json", action="store_true", help="机器可读 JSON 输出")
@@ -399,7 +399,7 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(f"=== NEW eval_harness target={target} ===")
+        print(f"=== ASSAY eval_harness target={target} ===")
         for c in result["checks"]:
             print(f"[{'PASS' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}")
         print(f"=== {'ALL PASS' if result['ok'] else 'FAILED'} "
